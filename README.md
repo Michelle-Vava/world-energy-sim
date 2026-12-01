@@ -31,7 +31,7 @@ In 2022 I led a university project analyzing world energy consumption and access
 | 8 | 3D globe | Visual checks |
 | 9 | Speed-ups in Rust, if needed | 200 countries × 30 years in under a minute |
 
-**Status:** step 1.
+**Status:** steps 1 and 2.
 
 ## Setup
 
@@ -61,6 +61,25 @@ python -m pytest               # run the checks
 | `coal`, `oil`, `gas`, `nuclear`, `hydro`, `solar`, `wind`, `biofuel`, `other_renewable` | Consumption by source, TWh |
 
 It then prints a quality report: how often the sources add up to the total, and how much of the world's energy the listed countries cover.
+
+## Step 2: the first simulator
+
+```bash
+python -m energysim.simulate              # from the latest complete year to 2050
+python -m energysim.simulate --base-year 2010 --to 2030 --window 15
+```
+
+For every country, year by year:
+
+- **Demand** grows with population and income per person, minus efficiency gains:
+  `energy × (1 + population growth) × (1 + income growth)^0.6 × (1 + intensity change)`.
+  The 0.6 means 1% richer per person leads to 0.6% more energy use.
+- **Mix:** each source's share drifts at its own yearly rate (solar up, coal down), then the shares are rescaled to add up to 100%. Energy the data doesn't break down by source is kept as **unspecified**, so totals stay exact.
+- **Rates come from history:** each country's last 10 years (by default) of population, income, energy and mix. Countries with gaps get the typical (median) rate, and the output says how many.
+
+The result is a **trend projection**: where current trends lead, not a forecast. It prints the world mix at milestone years, the top 5 energy users at the end, and an energy balance check, then saves every country-year to `data/results/`.
+
+**Checks** (`tests/test_model.py`): each part of the demand formula behaves exactly as written; sources always add up to the total; a calibrated country continues its own historical trend; missing history falls back to the median.
 
 ## Data
 
