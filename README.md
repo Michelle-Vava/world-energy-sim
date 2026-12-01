@@ -31,7 +31,7 @@ In 2022 I led a university project analyzing world energy consumption and access
 | 8 | 3D globe | Visual checks |
 | 9 | Speed-ups in Rust, if needed | 200 countries × 30 years in under a minute |
 
-**Status:** steps 1 and 2.
+**Status:** steps 1–3.
 
 ## Setup
 
@@ -80,6 +80,28 @@ For every country, year by year:
 The result is a **trend projection**: where current trends lead, not a forecast. It prints the world mix at milestone years, the top 5 energy users at the end, and an energy balance check, then saves every country-year to `data/results/`.
 
 **Checks** (`tests/test_model.py`): each part of the demand formula behaves exactly as written; sources always add up to the total; a calibrated country continues its own historical trend; missing history falls back to the median.
+
+## Step 3: checking against history
+
+```bash
+python -m energysim.hindcast                       # calibrate on 1990-2000, compare 2001-2019
+python -m energysim.hindcast --base-year 2010 --to 2023 --target 0.05
+```
+
+The model is calibrated on data up to the base year **only** (a test makes sure it never sees later data), run forward, and compared with what actually happened. It ends in 2019 by default: in 2020 the pandemic cut world energy use by about 4%, which no trend model could predict.
+
+It's compared with **hold still**, the simplest possible forecast: every country stays exactly as it was in the base year. A model that can't beat that isn't adding anything.
+
+What it reports, for the model and for hold still:
+
+| Measure | Meaning |
+|---------|---------|
+| World total error | How far off the world total is (misses in opposite directions cancel) |
+| Country error, weighted by size | All countries' misses added up, as a share of all actual energy |
+| Typical (median) country error | The middle country's miss, ignoring size |
+| Energy mix in the wrong source | Share of the mix assigned to the wrong source (0% = perfect) |
+
+Then world totals every 5 years, the top 20 energy users with their errors, how many land within the target (±10% by default), and the biggest misses. Every number here is a baseline for the improvements that follow: a change to the model is only kept if it makes these better.
 
 ## Data
 
