@@ -31,7 +31,7 @@ In 2022 I led a university project analyzing world energy consumption and access
 | 8 | 3D globe | Visual checks |
 | 9 | Speed-ups in Rust, if needed | 200 countries × 30 years in under a minute |
 
-**Status:** steps 1–3.
+**Status:** steps 1–3, plus the step 3b model improvements.
 
 ## Setup
 
@@ -101,7 +101,20 @@ What it reports, for the model and for hold still:
 | Typical (median) country error | The middle country's miss, ignoring size |
 | Energy mix in the wrong source | Share of the mix assigned to the wrong source (0% = perfect) |
 
-Then world totals every 5 years, the top 20 energy users with their errors, how many land within the target (±10% by default), and the biggest misses. Every number here is a baseline for the improvements that follow: a change to the model is only kept if it makes these better.
+Then world totals every 5 years, the top 20 energy users with their errors, and how many land within the target (±10% by default). A change to the model is only kept if it makes these better.
+
+### Step 3b: four versions side by side
+
+The first hindcast showed that copying each country's 1990s trend did *worse* country by country than holding still: rich countries kept growing in the model but leveled off in reality, and one-off 1990s events (Russia's collapse, the Asian boom) were treated as trends. So the hindcast now runs four versions:
+
+| Version | What it does |
+|---------|--------------|
+| Hold still | Nothing changes after the base year; the one to beat |
+| Own trend | Each country continues its own recent trends (step 2) |
+| Income rule | Efficiency comes from one rule fitted across all countries before the base year: `intensity change = a + b × ln(income per person)`. With `b < 0`, richer countries level off. The rule is re-applied every year as countries get richer. Mix trends fade, halving every 10 years (`--half-life`). |
+| + real economy | The income rule, given the actual population and GDP after the base year. It never sees actual energy data; it tests whether the model turns a known economy into the right energy use, separately from whether the economy was forecast right. |
+
+The rule is fitted by weighted least squares on 5-year periods of every country's history (bigger countries count a bit more; wars and collapses beyond ±20%/yr are left out).
 
 ## Data
 

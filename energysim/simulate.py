@@ -32,6 +32,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--base-year", type=int, help="start year (default: latest complete year)")
     parser.add_argument("--to", type=int, default=2050, help="last year to simulate (default: 2050)")
     parser.add_argument("--window", type=int, default=10, help="years of history for trends (default: 10)")
+    parser.add_argument("--method", choices=["trend", "income"], default="trend",
+                        help="efficiency from each country's own trend, or from the income rule (default: trend)")
+    parser.add_argument("--half-life", type=float, default=None,
+                        help="years for mix trends to halve (default: never fade)")
     args = parser.parse_args(argv)
 
     if not PROCESSED_PATH.exists():
@@ -41,7 +45,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.to <= base:
         raise SystemExit(f"--to ({args.to}) must be after the base year ({base})")
 
-    inputs = calibrate(energy, base, args.window)
+    inputs = calibrate(energy, base, args.window, method=args.method, share_half_life=args.half_life)
     results = simulate(inputs, base, args.to - base)
     balance = check_balance(results)
 

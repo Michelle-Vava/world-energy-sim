@@ -2,13 +2,19 @@
 
 For each country, the starting point is its base year, and the yearly rates come from the
 `window` years before it: how fast its population, income per person and energy use grew,
-and how fast each source's share changed. Run forward unchanged, the model continues those
-trends. Scenarios (step 7) will change them.
+and how fast each source's share changed.
+
+Two ways to set efficiency (the intensity change):
+
+- "trend": each country continues its own recent trend.
+- "income": one rule fitted across all countries, linking efficiency to how rich a country is.
+  A single country's unusual decade (a collapse, a boom) then doesn't decide its whole future.
 """
 
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
@@ -64,21 +70,97 @@ def annual_rate(values: pd.Series, end_year: int, window: int) -> float:
     return float((v[last] / v[first]) ** (1 / window) - 1)
 
 
+@dataclass
+class IncomeRule:
+    """Fitted across countries: yearly growth of energy use per person =
+    elasticity * income growth + a + b * ln(income per person)."""
+
+    a: float
+    b: float
+    elasticity: float
+    #: How many country-periods the fit used.
+    points: int
+
+    def intensity_at(self, gdppc: float) -> float:
+        return self.a + self.b * math.log(gdppc)
+
+
+def fit_income_rule(
+    energy: pd.DataFrame, base_year: int, span: int = 5, spans: int = 4, min_points: int = 10
+) -> IncomeRule:
+    """Fit the income rule on every country's history before `base_year`.
+
+    Each country contributes one point per `span`-year period (the last `spans` periods
+    before the base year): its energy-per-person growth, income growth, and income level at
+    the start. Periods with extreme swings (wars, collapses, breaks in the data) are left out.
+    Bigger countries count a bit more (weight = square root of their energy use).
+    """
+    growth_epc, growth_income, log_income, weight = [], [], [], []
+    for _, rows in energy[energy["year"] <= base_year].groupby("iso_code"):
+        h = rows.set_index("year")
+        for k in range(spans):
+            end = base_year - k * span
+            start = end - span
+            if start not in h.index or end not in h.index:
+                continue
+            s, e = h.loc[start], h.loc[end]
+            values = [s["total"], e["total"], s["population"], e["population"], s["gdp"], e["gdp"]]
+            if not all(v > 0 for v in values):  # also false for NaN
+                continue
+            epc = ((e["total"] / e["population"]) / (s["total"] / s["population"])) ** (1 / span) - 1
+            income = ((e["gdp"] / e["population"]) / (s["gdp"] / s["population"])) ** (1 / span) - 1
+            if abs(epc) > 0.2 or abs(income) > 0.3:
+                continue
+            growth_epc.append(epc)
+            growth_income.append(income)
+            log_income.append(math.log(s["gdp"] / s["population"]))
+            weight.append(math.sqrt(s["total"]))
+
+    if len(growth_epc) < min_points:
+        raise ValueError(f"Only {len(growth_epc)} usable country-periods before {base_year}; need {min_points}")
+
+    sqrt_w = np.sqrt(np.array(weight))
+    X = np.column_stack([growth_income, np.ones(len(growth_epc)), log_income]) * sqrt_w[:, None]
+    y = np.array(growth_epc) * sqrt_w
+    (elasticity, a, b), *_ = np.linalg.lstsq(X, y, rcond=None)
+    return IncomeRule(a=float(a), b=float(b), elasticity=float(np.clip(elasticity, 0.0, 1.5)), points=len(growth_epc))
+
+
+def latest_value(values: pd.Series, end_year: int, max_age: int) -> float:
+    """The most recent value at or before `end_year`, if it's at most `max_age` years old."""
+    v = values.dropna()
+    v = v[(v.index <= end_year) & (v.index >= end_year - max_age)]
+    return float(v.iloc[-1]) if not v.empty else math.nan
+
+
 def calibrate(
-    energy: pd.DataFrame, base_year: int, window: int = 10, income_elasticity: float = 0.6
+    energy: pd.DataFrame,
+    base_year: int,
+    window: int = 10,
+    income_elasticity: float = 0.6,
+    method: str = "trend",
+    share_half_life: float | None = None,
 ) -> Inputs:
     """Simulator inputs for every country with energy data in `base_year`.
 
+    `method` is "trend" (each country keeps its own efficiency trend) or "income" (efficiency
+    from the income rule, fitted on all countries; `income_elasticity` is then fitted too).
     Where a country's history is too patchy to measure a rate, it gets the median rate
     across all countries; `Inputs.notes` counts how often that happened.
     """
+    if method not in ("trend", "income"):
+        raise ValueError(f"Unknown method {method!r}; use 'trend' or 'income'")
+    rule = fit_income_rule(energy, base_year) if method == "income" else None
+    if rule is not None:
+        income_elasticity = rule.elasticity
+
     base = energy[(energy["year"] == base_year) & (energy["total"] > 0)].sort_values("iso_code")
     if base.empty:
         raise ValueError(f"No countries have energy data for {base_year}")
     history = {iso: rows.set_index("year") for iso, rows in energy.groupby("iso_code")}
 
     iso_codes, countries, totals, shares, trends = [], [], [], [], []
-    energy_growth, pop_growth, gdppc_growth = [], [], []
+    energy_growth, pop_growth, gdppc_growth, gdppc_level = [], [], [], []
     start_year = base_year - window
 
     for _, row in base.iterrows():
@@ -89,9 +171,11 @@ def calibrate(
         totals.append(float(row["total"]))
         shares.append(mix_now)
 
+        income = h["gdp"] / h["population"]
         energy_growth.append(annual_rate(h["total"], base_year, window))
         pop_growth.append(annual_rate(h["population"], base_year, window))
-        gdppc_growth.append(annual_rate(h["gdp"] / h["population"], base_year, window))
+        gdppc_growth.append(annual_rate(income, base_year, window))
+        gdppc_level.append(latest_value(income, base_year, window))
 
         trend = np.zeros(len(MIX))
         if start_year in h.index and h.loc[start_year, "total"] > 0:
@@ -106,8 +190,12 @@ def calibrate(
     pop_growth_arr = _fill_with_median(np.array(pop_growth), "population growth", notes)
     gdppc_growth_arr = _fill_with_median(np.array(gdppc_growth), "income growth", notes)
     energy_growth_arr = np.clip(energy_growth_arr, *ENERGY_GROWTH_LIMITS)
+    gdppc_level_arr = np.array(gdppc_level)
+    if rule is not None and np.isnan(gdppc_level_arr).any():
+        notes["income level (kept own trend)"] = int(np.isnan(gdppc_level_arr).sum())
 
-    # Pick the intensity change that makes the model reproduce each country's own energy trend.
+    # The intensity change that makes the model reproduce each country's own energy trend:
+    # used by the "trend" method, and as the fallback where the income rule can't apply.
     intensity_change = (1 + energy_growth_arr) / (
         (1 + pop_growth_arr) * (1 + gdppc_growth_arr) ** income_elasticity
     ) - 1
@@ -122,6 +210,9 @@ def calibrate(
         intensity_change=intensity_change,
         share_trends=np.array(trends),
         income_elasticity=income_elasticity,
+        gdppc=gdppc_level_arr,
+        income_rule=None if rule is None else (rule.a, rule.b),
+        share_half_life=share_half_life,
         notes=notes,
     )
 

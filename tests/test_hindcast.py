@@ -1,19 +1,23 @@
+import math
+
 import numpy as np
 import pandas as pd
 import pytest
 
+from energysim.calibrate import calibrate
 from energysim.data import SOURCES
-from energysim.hindcast import compare_year, hold_still, run_hindcast, summarize
+from energysim.hindcast import VARIANTS, compare_year, economy_paths, hold_still, run_hindcast, summarize
 from energysim.model import MIX, simulate
 
 
-def country_history(iso, years, total0, growth, coal=1.0, gas=0.0, pop_growth=0.01, gdp_growth=0.03):
+def country_history(iso, years, total0, growth, coal=1.0, gas=0.0, pop_growth=0.01, gdp_growth=0.03, gdppc0=1000.0):
     """A country that grows at fixed yearly rates with a fixed coal/gas mix."""
     rows = []
     for i, year in enumerate(years):
         total = total0 * (1 + growth) ** i
+        pop = 1e6 * (1 + pop_growth) ** i
         row = {"country": iso, "iso_code": iso, "year": year, "total": total,
-               "population": 1e6 * (1 + pop_growth) ** i, "gdp": 1e9 * (1 + gdp_growth) ** i}
+               "population": pop, "gdp": gdppc0 * 1e6 * (1 + gdp_growth) ** i}
         row.update({s: 0.0 for s in SOURCES})
         row["coal"], row["gas"] = total * coal, total * gas
         rows.append(row)
@@ -29,26 +33,75 @@ def steady_world():
     return pd.DataFrame(rows)
 
 
-def test_model_is_exact_when_the_world_keeps_its_trends():
-    h = run_hindcast(steady_world(), base_year=2000, end_year=2010, window=10)
-    s = summarize(h.model)
+def rule_world(a=0.02, b=-0.004, c=0.7, start=1980, end=2010):
+    """Countries whose energy use follows the income rule exactly (one rate per 5-year period)."""
+    levels = [1_000, 3_000, 10_000, 30_000, 60_000, 2_000, 20_000]
+    growths = [0.05, 0.02, 0.03, 0.01, 0.015, 0.04, 0.025]
+    rows = []
+    for i, (gdppc, g) in enumerate(zip(levels, growths)):
+        iso = "C" + chr(65 + i) * 2
+        pop, total, gdp = 1e6, 100.0 * (i + 1), gdppc * 1e6
+        for year in range(start, end + 1):
+            if (year - start) % 5 == 0:
+                rate = c * g + a + b * math.log(gdp / pop)
+            row = {"country": iso, "iso_code": iso, "year": year, "total": total, "population": pop, "gdp": gdp}
+            row.update({s: 0.0 for s in SOURCES})
+            row["coal"] = total
+            rows.append(row)
+            total *= 1 + rate
+            gdp *= 1 + g
+    return pd.DataFrame(rows)
+
+
+def test_own_trend_is_exact_when_the_world_keeps_its_trends():
+    h = run_hindcast(steady_world(), 2000, 2010, variants=("hold_still", "trend"))
+    s = summarize(h.tables["trend"])
     assert s.countries == 2
     assert s.weighted_error == pytest.approx(0, abs=1e-9)
     assert s.mix_gap == pytest.approx(0, abs=1e-9)
     # Holding still misses all the growth: country AAA is short by 1 - 1/1.03^10.
-    assert h.naive.loc["AAA", "error"] == pytest.approx(1 / 1.03**10 - 1)
-    assert np.allclose(h.world["model"], h.world["actual"])
+    assert h.tables["hold_still"].loc["AAA", "error"] == pytest.approx(1 / 1.03**10 - 1)
+    assert np.allclose(h.world["trend"], h.world["actual"])
 
 
-def test_model_never_sees_the_future():
-    energy = steady_world()
+def test_all_variants_run_and_cover_the_same_countries():
+    h = run_hindcast(rule_world(), 2000, 2010)
+    assert list(h.tables) == list(VARIANTS)
+    indexes = [set(t.index) for t in h.tables.values()]
+    assert all(ix == indexes[0] for ix in indexes)
+    assert set(h.world.columns) == {"actual", *VARIANTS}
+    assert h.income_inputs is not None and h.income_inputs.income_rule is not None
+
+
+@pytest.mark.parametrize("variant", list(VARIANTS))
+def test_no_variant_ever_sees_future_energy_data(variant):
+    energy = rule_world()
     changed = energy.copy()
-    changed.loc[changed["year"] > 2000, "total"] *= 5  # the future goes wild
-    a = run_hindcast(energy, 2000, 2010)
-    b = run_hindcast(changed, 2000, 2010)
-    # Same predictions; only the comparison with "actual" differs.
-    assert np.allclose(a.model["simulated"], b.model["simulated"])
-    assert not np.allclose(a.model["actual"], b.model["actual"])
+    changed.loc[changed["year"] > 2000, ["total", "coal"]] *= 5  # future energy goes wild
+    a = run_hindcast(energy, 2000, 2010, variants=(variant,)).tables[variant]
+    b = run_hindcast(changed, 2000, 2010, variants=(variant,)).tables[variant]
+    assert np.allclose(a["simulated"], b["simulated"])
+    assert not np.allclose(a["actual"], b["actual"])
+
+
+def test_real_economy_variant_does_use_the_real_economy():
+    energy = rule_world()
+    richer = energy.copy()
+    richer.loc[richer["year"] > 2000, "gdp"] *= 2  # same past, a much richer future
+    a = run_hindcast(energy, 2000, 2010, variants=("income_economy",)).tables["income_economy"]
+    b = run_hindcast(richer, 2000, 2010, variants=("income_economy",)).tables["income_economy"]
+    assert (b["simulated"] > a["simulated"]).all()
+
+
+def test_economy_paths_are_yearly_growth_with_gaps_as_nan():
+    rows = country_history("AAA", range(2000, 2004), 100, 0.0, pop_growth=0.02, gdp_growth=0.05)
+    energy = pd.DataFrame(rows)
+    energy.loc[energy["year"] == 2002, "gdp"] = math.nan
+    pop, income = economy_paths(energy, ["AAA"], 2000, 3)
+    assert pop.shape == income.shape == (3, 1)
+    assert np.allclose(pop[:, 0], 0.02)
+    assert income[0, 0] == pytest.approx(1.05 / 1.02 - 1)
+    assert np.isnan(income[1, 0]) and np.isnan(income[2, 0])  # both years touching the gap
 
 
 def test_mix_gap_measures_how_much_of_the_mix_is_misplaced():
@@ -78,14 +131,14 @@ def test_summary_weights_by_size_and_lets_world_misses_cancel():
 
 
 def test_hold_still_keeps_everything_constant():
-    from energysim.calibrate import calibrate
-
-    inputs = calibrate(steady_world(), 2000)
+    inputs = calibrate(rule_world(), 2000, method="income", share_half_life=5)
     run = simulate(hold_still(inputs), 2000, 5)
     first, last = run[run["year"] == 2000], run[run["year"] == 2005]
     assert np.allclose(first[["total", *MIX]].to_numpy(), last[["total", *MIX]].to_numpy())
 
 
-def test_end_year_must_be_after_base_year():
+def test_bad_arguments_are_rejected():
     with pytest.raises(ValueError):
         run_hindcast(steady_world(), 2000, 2000)
+    with pytest.raises(ValueError, match="Unknown variants"):
+        run_hindcast(steady_world(), 2000, 2010, variants=("magic",))

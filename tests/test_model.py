@@ -4,20 +4,27 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from energysim.calibrate import annual_rate, base_mix, calibrate
+from energysim.calibrate import annual_rate, base_mix, calibrate, fit_income_rule
 from energysim.data import SOURCES
-from energysim.model import MIX, Inputs, check_balance, simulate, world_by_source
+from energysim.model import INTENSITY_LIMITS, MIX, Inputs, check_balance, simulate, world_by_source
 
 K = len(MIX)
 COAL, SOLAR, UNSPECIFIED = MIX.index("coal"), MIX.index("solar"), MIX.index("unspecified")
 
 
-def inputs(n=1, energy=100.0, shares=None, pop=0.0, gdppc=0.0, intensity=0.0, trends=None, elasticity=0.6):
-    """Simulator inputs for `n` identical countries; everything flat unless given."""
+def inputs(n=1, energy=100.0, shares=None, pop=0.0, gdppc=0.0, intensity=0.0, trends=None, elasticity=0.6,
+           level=None, rule=None, half_life=None):
+    """Simulator inputs for `n` countries; everything flat unless given.
+
+    `gdppc` is income growth; `level` is income per person (a number or one per country).
+    """
     if shares is None:
         shares = np.zeros(K)
         shares[COAL] = 1.0
     return Inputs(
+        gdppc=None if level is None else np.broadcast_to(np.asarray(level, dtype=float), (n,)).copy(),
+        income_rule=rule,
+        share_half_life=half_life,
         iso_codes=[f"C{chr(65 + i)}{chr(65 + i)}" for i in range(n)],
         countries=[f"Country {i}" for i in range(n)],
         energy=np.full(n, energy),
@@ -172,3 +179,101 @@ def test_calibrated_share_trends_follow_history():
     model = calibrate(pd.DataFrame(rows), 2000, window=10)
     assert model.share_trends[0, SOLAR] == pytest.approx(math.log(2) / 10)
     assert model.share_trends[0, COAL] < 0
+
+
+# --- step 3b: the income rule, fading mix trends, given economic paths --------
+
+
+def test_income_rule_makes_richer_countries_more_efficient():
+    a, b = 0.03, -0.005
+    model = inputs(n=2, gdppc=0.02, elasticity=0.5, level=[1_000, 50_000], rule=(a, b))
+    results = simulate(model, 2000, 2)
+    poor = results[results["iso_code"] == "CAA"]["total"].to_numpy()
+    rich = results[results["iso_code"] == "CBB"]["total"].to_numpy()
+
+    def expected(level):
+        # Income rises 2% a year, so the efficiency term is re-evaluated at the new income level.
+        year1 = 100 * 1.02**0.5 * (1 + a + b * math.log(level))
+        return year1, year1 * 1.02**0.5 * (1 + a + b * math.log(level * 1.02))
+
+    assert tuple(poor[1:]) == pytest.approx(expected(1_000))
+    assert tuple(rich[1:]) == pytest.approx(expected(50_000))
+    assert rich[-1] < poor[-1]
+
+
+def test_income_rule_is_kept_within_limits_and_falls_back_without_income():
+    model = inputs(n=3, intensity=-0.01, level=[1e-6, 1e12, math.nan], rule=(0.0, -1.0))
+    growth = simulate(model, 2000, 1).query("year == 2001")["total"].to_numpy() / 100
+    assert growth[0] == pytest.approx(1 + INTENSITY_LIMITS[1])  # absurdly poor: capped
+    assert growth[1] == pytest.approx(1 + INTENSITY_LIMITS[0])  # absurdly rich: capped
+    assert growth[2] == pytest.approx(0.99)  # unknown income: its own trend
+
+
+def test_mix_trends_fade_with_the_half_life():
+    shares = np.zeros(K)
+    shares[COAL], shares[SOLAR] = 0.9, 0.1
+    trends = np.zeros(K)
+    trends[SOLAR] = 0.1
+    last = simulate(inputs(shares=shares, trends=trends, half_life=1), 2020, 3).iloc[-1]
+    # Drift of 0.1, then 0.05, then 0.025.
+    assert last["solar"] / last["coal"] == pytest.approx((0.1 / 0.9) * math.exp(0.1 * 1.75))
+
+
+def test_given_paths_override_constant_rates_except_where_missing():
+    model = inputs(pop=0.03)
+    pop_path = np.array([[0.01], [math.nan]])
+    results = simulate(model, 2000, 2, pop_path=pop_path)
+    assert results["total"].iloc[-1] == pytest.approx(100 * 1.01 * 1.03)
+    with pytest.raises(ValueError, match="one row per simulated year"):
+        simulate(model, 2000, 3, pop_path=pop_path)
+
+
+def test_income_rule_needs_income_levels():
+    with pytest.raises(ValueError, match="needs income per person"):
+        inputs(rule=(0.0, -0.01))
+
+
+def rule_history(a, b, c, base=2000):
+    """Countries whose energy per person follows the income rule exactly over each 5-year period."""
+    rows = []
+    for i, (gdppc, g) in enumerate(zip([1_000, 3_000, 10_000, 30_000, 60_000], [0.05, 0.02, 0.03, 0.01, 0.015])):
+        iso = "C" + chr(65 + i) * 2
+        pop, total, gdp = 1e6, 100.0, gdppc * 1e6
+        for year in range(base - 20, base + 1):
+            if (year - (base - 20)) % 5 == 0:
+                rate = c * g + a + b * math.log(gdp / pop)
+            row = {"country": iso, "iso_code": iso, "year": year, "total": total, "population": pop, "gdp": gdp}
+            row.update({s: 0.0 for s in SOURCES})
+            row["coal"] = total
+            rows.append(row)
+            total *= 1 + rate
+            gdp *= 1 + g
+    return pd.DataFrame(rows)
+
+
+def test_fit_income_rule_recovers_a_known_rule():
+    rule = fit_income_rule(rule_history(a=0.02, b=-0.004, c=0.7), 2000)
+    assert rule.points == 20  # 5 countries x 4 periods
+    assert rule.a == pytest.approx(0.02, abs=1e-9)
+    assert rule.b == pytest.approx(-0.004, abs=1e-9)
+    assert rule.elasticity == pytest.approx(0.7, abs=1e-9)
+    assert rule.intensity_at(10_000) == pytest.approx(0.02 - 0.004 * math.log(10_000))
+
+
+def test_fit_income_rule_ignores_later_years_and_needs_enough_data():
+    history = rule_history(a=0.02, b=-0.004, c=0.7)
+    assert fit_income_rule(history, 2000).points == fit_income_rule(
+        pd.concat([history, history.assign(year=history["year"] + 21)]), 2000
+    ).points
+    with pytest.raises(ValueError, match="usable"):
+        fit_income_rule(history, 1985)
+
+
+def test_calibrate_with_the_income_method():
+    model = calibrate(rule_history(a=0.02, b=-0.004, c=0.7), 2000, method="income", share_half_life=10)
+    assert model.income_rule == pytest.approx((0.02, -0.004))
+    assert model.income_elasticity == pytest.approx(0.7)
+    assert model.share_half_life == 10
+    assert np.all(model.gdppc > 0)
+    with pytest.raises(ValueError, match="Unknown method"):
+        calibrate(rule_history(0.02, -0.004, 0.7), 2000, method="magic")
