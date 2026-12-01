@@ -4,3 +4,6 @@ __pycache__/
 data/raw/
 data/processed/
 data/results/
+data/web/
+web/node_modules/
+web/dist/

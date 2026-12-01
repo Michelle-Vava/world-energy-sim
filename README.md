@@ -31,7 +31,7 @@ In 2022 I led a university project analyzing world energy consumption and access
 | 8 | 3D globe | Visual checks |
 | 9 | Speed-ups in Rust, if needed | 200 countries × 30 years in under a minute |
 
-**Status:** steps 1–3, plus the step 3b model improvements.
+**Status:** steps 1–4 (step 3b model improvements included).
 
 ## Setup
 
@@ -65,8 +65,9 @@ It then prints a quality report: how often the sources add up to the total, and 
 ## Step 2: the first simulator
 
 ```bash
-python -m energysim.simulate              # from the latest complete year to 2050
+python -m energysim.simulate                    # from the latest complete year to 2050
 python -m energysim.simulate --base-year 2010 --to 2030 --window 15
+python -m energysim.simulate --method trend     # step 2's original model, for comparison
 ```
 
 For every country, year by year:
@@ -115,6 +116,36 @@ The first hindcast showed that copying each country's 1990s trend did *worse* co
 | + real economy | The income rule, given the actual population and GDP after the base year. It never sees actual energy data; it tests whether the model turns a known economy into the right energy use, separately from whether the economy was forecast right. |
 
 The rule is fitted by weighted least squares on 5-year periods of every country's history (bigger countries count a bit more; wars and collapses beyond ±20%/yr are left out).
+
+Result (calibrated on data up to 2000, compared in 2019):
+
+| In 2019 | Hold still | Own trend | Income rule | + real economy |
+|---|---|---|---|---|
+| World total error | −32.4% | +11.8% | +1.5% | **−0.9%** |
+| Country error, weighted by size | 37.2% | 42.5% | 34.3% | **26.3%** |
+| Median country error | 40.9% | 52.2% | 33.1% | **26.8%** |
+| Energy mix in the wrong source | 13.8% | 16.7% | **13.1%** | 13.1% |
+
+So the income rule with fading mix trends is now the default for `simulate` and `export`.
+
+**Known misses:** rich countries are still too high (UK +44%, France +29%, US +21% with the real economy) and China too low (−40%). From 2000 to 2019 heavy industry moved from rich countries to China, so rich countries' energy use per person fell and China's energy per unit of GDP rose, which one income rule for everyone can't capture yet. Russia (+26%) grew richer on oil while its energy use stayed flat.
+
+## Step 4: the web app
+
+```bash
+python -m energysim.export    # writes data/web/energy.json: real data to 2023, projection to 2050
+cd web
+npm install                   # first time only
+npm run dev                   # then open http://localhost:5173
+npm test
+```
+
+- **World map** colored by energy use per person, total energy use, or the share of any source, for any year from 1965 to 2050. Hover a country for its value.
+- **Year slider and Play**, with a badge showing whether the year is real data or projection.
+- **Top 10** countries for the chosen measure and year.
+- **Energy mix chart** for the world or any clicked country: stacked areas by source, with the projection years shaded.
+
+Built with React, TypeScript and Vite; ECharts for the chart; d3-geo and the `world-atlas` package for the map, which uses [Natural Earth](https://www.naturalearthdata.com/) country shapes (public domain).
 
 ## Data
 

@@ -32,10 +32,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--base-year", type=int, help="start year (default: latest complete year)")
     parser.add_argument("--to", type=int, default=2050, help="last year to simulate (default: 2050)")
     parser.add_argument("--window", type=int, default=10, help="years of history for trends (default: 10)")
-    parser.add_argument("--method", choices=["trend", "income"], default="trend",
-                        help="efficiency from each country's own trend, or from the income rule (default: trend)")
-    parser.add_argument("--half-life", type=float, default=None,
-                        help="years for mix trends to halve (default: never fade)")
+    # Defaults chosen by the step 3b history check, where the income rule with fading mix
+    # trends beat both "hold still" and each country's own trend on every measure.
+    parser.add_argument("--method", choices=["trend", "income"], default="income",
+                        help="efficiency from the income rule, or each country's own trend (default: income)")
+    parser.add_argument("--half-life", type=float, default=10.0,
+                        help="years for mix trends to halve (default: 10)")
     args = parser.parse_args(argv)
 
     if not PROCESSED_PATH.exists():
