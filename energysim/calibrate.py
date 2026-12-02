@@ -30,6 +30,8 @@ TINY_SHARE = 1e-3
 MAX_SHARE_TREND = 0.10
 #: Limits on yearly energy growth taken from history, to tame very noisy small countries.
 ENERGY_GROWTH_LIMITS = (-0.10, 0.15)
+#: Limit on a country's own-pattern offset from the income rule, per year.
+MAX_OWN_PATTERN = 0.03
 
 
 def base_mix(row: pd.Series) -> np.ndarray:
@@ -140,16 +142,24 @@ def calibrate(
     income_elasticity: float = 0.6,
     method: str = "trend",
     share_half_life: float | None = None,
+    own_weight: float = 0.0,
 ) -> Inputs:
     """Simulator inputs for every country with energy data in `base_year`.
 
     `method` is "trend" (each country keeps its own efficiency trend) or "income" (efficiency
     from the income rule, fitted on all countries; `income_elasticity` is then fitted too).
+
+    With the income rule, `own_weight` (0 to 1) keeps part of each country's own pattern:
+    how much more or less efficient it was than the rule during the calibration window.
+    0 = pure rule, 1 = the country's full own pattern on top of the rule.
+
     Where a country's history is too patchy to measure a rate, it gets the median rate
     across all countries; `Inputs.notes` counts how often that happened.
     """
     if method not in ("trend", "income"):
         raise ValueError(f"Unknown method {method!r}; use 'trend' or 'income'")
+    if not 0.0 <= own_weight <= 1.0:
+        raise ValueError("`own_weight` must be between 0 and 1")
     rule = fit_income_rule(energy, base_year) if method == "income" else None
     if rule is not None:
         income_elasticity = rule.elasticity
@@ -186,6 +196,7 @@ def calibrate(
         trends.append(trend)
 
     notes: dict[str, int] = {}
+    own_energy_trend = ~np.isnan(np.array(energy_growth))  # measured, not filled in with the median
     energy_growth_arr = _fill_with_median(np.array(energy_growth), "energy growth", notes)
     pop_growth_arr = _fill_with_median(np.array(pop_growth), "population growth", notes)
     gdppc_growth_arr = _fill_with_median(np.array(gdppc_growth), "income growth", notes)
@@ -200,6 +211,17 @@ def calibrate(
         (1 + pop_growth_arr) * (1 + gdppc_growth_arr) ** income_elasticity
     ) - 1
 
+    # Own pattern: the country's own intensity change minus what the rule predicts at its
+    # income level in the middle of the calibration window.
+    offset = None
+    if rule is not None and own_weight > 0:
+        mid_income = gdppc_level_arr / (1 + gdppc_growth_arr) ** (window / 2)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            residual = intensity_change - (rule.a + rule.b * np.log(mid_income))
+        residual = np.clip(residual, -MAX_OWN_PATTERN, MAX_OWN_PATTERN)
+        usable = np.isfinite(residual) & own_energy_trend
+        offset = np.where(usable, own_weight * residual, 0.0)
+
     return Inputs(
         iso_codes=iso_codes,
         countries=countries,
@@ -212,6 +234,7 @@ def calibrate(
         income_elasticity=income_elasticity,
         gdppc=gdppc_level_arr,
         income_rule=None if rule is None else (rule.a, rule.b),
+        intensity_offset=offset,
         share_half_life=share_half_life,
         notes=notes,
     )

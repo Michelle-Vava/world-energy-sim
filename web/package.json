@@ -4,7 +4,10 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "export-data": "cd .. && if [ -x .venv/bin/python ]; then .venv/bin/python -m energysim.export; else echo 'Python environment not found in ../.venv: follow the Setup steps in the README first.' && exit 1; fi",
+    "predev": "npm run export-data",
     "dev": "vite",
+    "dev:fast": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
     "test": "vitest run"

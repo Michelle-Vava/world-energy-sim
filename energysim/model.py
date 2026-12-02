@@ -9,9 +9,10 @@ Demand: energy grows with population and with income per person, minus efficienc
 The intensity change (efficiency) is either a fixed rate per country (from its own history),
 or, with the income rule, depends on how rich the country is that year:
 
-    intensity change = a + b * ln(income per person)
+    intensity change = a + b * ln(income per person) + own-pattern offset
 
-With b < 0, richer countries get more efficient faster, so their energy use levels off.
+With b < 0, richer countries get more efficient faster, so their energy use levels off. The
+optional offset keeps part of each country's own pattern on top of the shared rule.
 
 Mix: each source's share drifts at its own yearly rate (solar up, coal down, ...), optionally
 fading over time, then the shares are rescaled to add up to 100%. Energy from a source is
@@ -58,6 +59,9 @@ class Inputs:
     gdppc: np.ndarray | None = None
     #: (a, b) in: intensity change = a + b * ln(income per person). None = fixed intensity change.
     income_rule: tuple[float, float] | None = None
+    #: Per-country addition to the income rule's intensity change: each country's own pattern
+    #: (how much more or less efficient it has been than the rule predicts). None = none.
+    intensity_offset: np.ndarray | None = None
     #: Mix trends halve every this many years. None = they never fade.
     share_half_life: float | None = None
     #: How many countries needed a fallback value for each input (filled in by calibration).
@@ -81,6 +85,8 @@ class Inputs:
             raise ValueError("`gdppc` must have one value per country")
         if self.income_rule is not None and self.gdppc is None:
             raise ValueError("The income rule needs income per person (`gdppc`)")
+        if self.intensity_offset is not None and self.intensity_offset.shape != (n,):
+            raise ValueError("`intensity_offset` must have one value per country")
         if self.share_half_life is not None and self.share_half_life <= 0:
             raise ValueError("`share_half_life` must be positive")
 
@@ -97,9 +103,10 @@ class Inputs:
         if self.income_rule is None or gdppc_now is None:
             return self.intensity_change
         a, b = self.income_rule
+        offset = 0.0 if self.intensity_offset is None else self.intensity_offset
         known = np.isfinite(gdppc_now) & (gdppc_now > 0)
         with np.errstate(divide="ignore", invalid="ignore"):
-            from_income = np.clip(a + b * np.log(gdppc_now), *INTENSITY_LIMITS)
+            from_income = np.clip(a + b * np.log(gdppc_now) + offset, *INTENSITY_LIMITS)
         return np.where(known, from_income, self.intensity_change)
 
 

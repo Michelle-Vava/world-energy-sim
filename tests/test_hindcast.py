@@ -6,7 +6,16 @@ import pytest
 
 from energysim.calibrate import calibrate
 from energysim.data import SOURCES
-from energysim.hindcast import VARIANTS, compare_year, economy_paths, hold_still, run_hindcast, summarize
+from energysim.hindcast import (
+    VARIANTS,
+    WEIGHT_CANDIDATES,
+    compare_year,
+    economy_paths,
+    hold_still,
+    run_hindcast,
+    summarize,
+    tune_own_weight,
+)
 from energysim.model import MIX, simulate
 
 
@@ -135,6 +144,17 @@ def test_hold_still_keeps_everything_constant():
     run = simulate(hold_still(inputs), 2000, 5)
     first, last = run[run["year"] == 2000], run[run["year"] == 2005]
     assert np.allclose(first[["total", *MIX]].to_numpy(), last[["total", *MIX]].to_numpy())
+
+
+def test_tuning_tries_every_weight_and_picks_the_lowest_error():
+    best, scores = tune_own_weight(rule_world(), base_year=1990, end_year=2000)
+    assert set(scores) == set(WEIGHT_CANDIDATES)
+    assert scores[best] == min(scores.values())
+
+
+def test_blend_with_zero_weight_matches_the_plain_rule():
+    h = run_hindcast(rule_world(), 2000, 2010, variants=("income", "blend"), own_weight=0.0)
+    assert np.allclose(h.tables["income"]["simulated"], h.tables["blend"]["simulated"])
 
 
 def test_bad_arguments_are_rejected():

@@ -32,9 +32,13 @@ def build_export(
     base_year: int | None = None,
     window: int = 10,
     half_life: float = 10.0,
+    own_weight: float = 0.25,
 ) -> dict:
     base = base_year or latest_complete_year(energy)
-    inputs = calibrate(energy[energy["year"] <= base], base, window, method="income", share_half_life=half_life)
+    inputs = calibrate(
+        energy[energy["year"] <= base], base, window, method="income",
+        share_half_life=half_life, own_weight=own_weight,
+    )
     projection = simulate(inputs, base, to_year - base)
 
     first = int(energy["year"].min())
@@ -84,6 +88,7 @@ def build_export(
             "incomeElasticity": round(inputs.income_elasticity, 4),
             "rule": None if rule is None else [round(rule[0], 6), round(rule[1], 6)],
             "shareHalfLife": half_life,
+            "ownWeight": own_weight,
         },
         "countries": countries,
     }
@@ -92,11 +97,13 @@ def build_export(
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--to", type=int, default=2050, help="last projected year (default: 2050)")
+    parser.add_argument("--own-weight", type=float, default=0.25,
+                        help="share of each country's own efficiency pattern to keep (default: 0.25, from step 3c tuning)")
     args = parser.parse_args(argv)
 
     if not PROCESSED_PATH.exists():
         raise SystemExit(f"{PROCESSED_PATH} not found. Run `python -m energysim.prepare` first.")
-    data = build_export(pd.read_parquet(PROCESSED_PATH), to_year=args.to)
+    data = build_export(pd.read_parquet(PROCESSED_PATH), to_year=args.to, own_weight=args.own_weight)
 
     WEB_DIR.mkdir(parents=True, exist_ok=True)
     OUT_PATH.write_text(json.dumps(data, allow_nan=False, separators=(",", ":")))

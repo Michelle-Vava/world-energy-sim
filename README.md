@@ -130,15 +130,42 @@ So the income rule with fading mix trends is now the default for `simulate` and 
 
 **Known misses:** rich countries are still too high (UK +44%, France +29%, US +21% with the real economy) and China too low (−40%). From 2000 to 2019 heavy industry moved from rich countries to China, so rich countries' energy use per person fell and China's energy per unit of GDP rose, which one income rule for everyone can't capture yet. Russia (+26%) grew richer on oil while its energy use stayed flat.
 
+### Step 3c: blending in each country's own pattern
+
+To tackle the known misses, each country can keep part of its **own efficiency pattern** on top of the shared rule: how much more or less efficient it was than the rule during its calibration years (`intensity change = rule + weight × own offset`). A weight of 0 is the pure rule; 1 keeps the full own pattern.
+
+The weight is **tuned on an earlier period (1990 → 2000)** and only then scored on 2000 → 2019, so the score isn't flattered by tuning on the test. The hindcast prints the tuning results and adds two versions: **Rule+own** and **Rule+own+econ**.
+
+```bash
+python -m energysim.hindcast                  # tunes the weight on 1990-2000, then scores 2000-2019
+python -m energysim.hindcast --own-weight 0.5 # skip tuning, use a fixed weight
+```
+
+Result: tuning on 1990–2000 chose a weight of **0.25** (0 → 15.0% error, 0.25 → 14.0%, 0.5 → 14.1%, 1 → 16.1%). Scored on 2000–2019:
+
+| In 2019 | Rule+econ | Rule+own+econ |
+|---|---|---|
+| World total error | −0.9% | −0.9% |
+| Country error, weighted by size | 26.3% | **23.7%** |
+| Median country error | 26.8% | **24.8%** |
+| Top 20 within ±10% | 4 | **6** |
+
+Without the real economy the gain is mixed (weighted error 34.3% → 34.1%, median 33.1% → 35.1%). Since scenarios give the simulator an economy path, the "+econ" comparison is the one that matters, so `simulate` and `export` now default to `--own-weight 0.25`.
+
+Still unsolved: the UK (+41%), France (+33%) and China (−39%), the industry shift; and the energy mix error hasn't moved from 13.1% in any rule version, so the mix model is the next thing to improve.
+
 ## Step 4: the web app
 
 ```bash
-python -m energysim.export    # writes data/web/energy.json: real data to 2023, projection to 2050
 cd web
 npm install                   # first time only
-npm run dev                   # then open http://localhost:5173
+npm run dev                   # exports fresh data, then serves http://localhost:5173
+npm run dev:fast              # skip the export when nothing in the model or data changed
+npm run export-data           # just the export
 npm test
 ```
+
+The web app can't run Python, so `npm run dev` first runs `python -m energysim.export` (using the project's `.venv`), which writes `data/web/energy.json`: real data to the latest complete year, plus the projection to 2050. The page reads that file.
 
 - **World map** colored by energy use per person, total energy use, or the share of any source, for any year from 1965 to 2050. Hover a country for its value.
 - **Year slider and Play**, with a badge showing whether the year is real data or projection.

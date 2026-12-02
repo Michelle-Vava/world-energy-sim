@@ -1,4 +1,5 @@
 import math
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -267,6 +268,45 @@ def test_fit_income_rule_ignores_later_years_and_needs_enough_data():
     ).points
     with pytest.raises(ValueError, match="usable"):
         fit_income_rule(history, 1985)
+
+
+def test_own_pattern_offset_is_added_to_the_rule():
+    a, b = 0.01, -0.002
+    plain = inputs(level=10_000, rule=(a, b))
+    shifted = replace(plain, intensity_offset=np.array([-0.01]))
+    base_rate = a + b * math.log(10_000)
+    assert simulate(plain, 2000, 1)["total"].iloc[-1] == pytest.approx(100 * (1 + base_rate))
+    assert simulate(shifted, 2000, 1)["total"].iloc[-1] == pytest.approx(100 * (1 + base_rate - 0.01))
+
+
+def efficient_outlier_history():
+    """The rule world, except middle-income country CCC uses 1% less energy each year than the rule says."""
+    history = rule_history(a=0.02, b=-0.004, c=0.7)
+    outlier = history["iso_code"] == "CCC"
+    factor = 0.99 ** (history.loc[outlier, "year"] - 1980)
+    history.loc[outlier, "total"] *= factor
+    history.loc[outlier, "coal"] *= factor
+    return history
+
+
+def test_own_pattern_finds_the_country_that_beats_the_rule():
+    model = calibrate(efficient_outlier_history(), 2000, method="income", own_weight=1.0)
+    offsets = dict(zip(model.iso_codes, model.intensity_offset))
+    # The outlier also pulls the fitted rule down a little, so its offset is somewhat under 1%,
+    # but it clearly stands out from every other country.
+    assert offsets["CCC"] < -0.005
+    assert all(v > offsets["CCC"] + 0.005 for iso, v in offsets.items() if iso != "CCC")
+
+
+def test_own_weight_scales_the_offset_and_zero_means_none():
+    history = efficient_outlier_history()
+    full = calibrate(history, 2000, method="income", own_weight=1.0)
+    half = calibrate(history, 2000, method="income", own_weight=0.5)
+    none = calibrate(history, 2000, method="income", own_weight=0.0)
+    assert np.allclose(half.intensity_offset, 0.5 * full.intensity_offset)
+    assert none.intensity_offset is None
+    with pytest.raises(ValueError, match="between 0 and 1"):
+        calibrate(history, 2000, method="income", own_weight=1.5)
 
 
 def test_calibrate_with_the_income_method():

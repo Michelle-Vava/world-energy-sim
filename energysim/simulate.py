@@ -38,6 +38,9 @@ def main(argv: list[str] | None = None) -> None:
                         help="efficiency from the income rule, or each country's own trend (default: income)")
     parser.add_argument("--half-life", type=float, default=10.0,
                         help="years for mix trends to halve (default: 10)")
+    # 0.25 was chosen by tuning on 1990-2000, and it improved the 2000-2019 check (step 3c).
+    parser.add_argument("--own-weight", type=float, default=0.25,
+                        help="share of each country's own efficiency pattern kept on top of the income rule (default: 0.25)")
     args = parser.parse_args(argv)
 
     if not PROCESSED_PATH.exists():
@@ -47,7 +50,10 @@ def main(argv: list[str] | None = None) -> None:
     if args.to <= base:
         raise SystemExit(f"--to ({args.to}) must be after the base year ({base})")
 
-    inputs = calibrate(energy, base, args.window, method=args.method, share_half_life=args.half_life)
+    inputs = calibrate(
+        energy, base, args.window, method=args.method, share_half_life=args.half_life,
+        own_weight=args.own_weight if args.method == "income" else 0.0,
+    )
     results = simulate(inputs, base, args.to - base)
     balance = check_balance(results)
 
